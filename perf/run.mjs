@@ -3,6 +3,10 @@
 //   node perf/run.mjs --local               -> use a throwaway embedded Postgres (no .env.perf needed)
 //   node perf/run.mjs --vus 100 --duration 2m --p95 800
 //   node perf/run.mjs --smoke               -> tiny run to validate the scripts (2 VUs, ~25s)
+//   node perf/run.mjs --production --confirm-production [--smoke|--vus N ...]
+//                                           -> load-test the DEPLOYED app (Render). No local server, no DB access,
+//                                              no reset: k6 talks to the live URL only. Writes K6-* rows that each VU
+//                                              deletes again. Use --target <url> for any other deployed host.
 // Output: perf/results/<timestamp>/{report.html,results.json,summary.json,performance-summary.md,...}
 import { spawn, execFileSync, execSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -12,6 +16,7 @@ import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+export const PRODUCTION_URL = 'https://inventory-management-system-dkm2.onrender.com'
 
 // ---------- parameters ----------
 const argv = process.argv.slice(2)
@@ -21,6 +26,8 @@ const opt = (n, d) => {
   return i >= 0 ? argv[i + 1] : d
 }
 const smoke = flag('smoke')
+// Remote mode: test an already-deployed app instead of spawning a local server + test DB.
+const remoteTarget = flag('production') ? PRODUCTION_URL : opt('target', '')
 const params = {
   vus: Number(opt('vus', smoke ? 2 : 50)),
   ramp: opt('ramp', smoke ? '5s' : '30s'),
@@ -51,6 +58,18 @@ function assertNotAppDatabase(url) {
   for (const a of appDatabaseUrls()) {
     if (identity(a) === id) throw new Error(`Refusing to run: the perf database is the application's own database (${id}). Use a separate database or Neon branch.`)
   }
+}
+function resolveRemoteTarget() {
+  if (!remoteTarget) return null
+  const u = new URL(remoteTarget)
+  const isLocal = ['localhost', '127.0.0.1'].includes(u.hostname)
+  if (!isLocal && !flag('confirm-production')) {
+    throw new Error(
+      `Refusing to load-test the deployed app ${u.origin} without --confirm-production.\n` +
+        'This sends real write traffic (K6-* products, purchases, sales) to the live database. Start with --smoke.'
+    )
+  }
+  return u.origin
 }
 function loadPerfEnv() {
   const f = path.join(ROOT, '.env.perf')
@@ -97,41 +116,49 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function main() {
   const k6 = findK6()
-  const env = flag('local') ? await startLocalDb() : loadPerfEnv()
+  const remote = resolveRemoteTarget()
+  const env = remote
+    ? { port: 0, dbHost: 'production database (managed by the deployed app; not accessed by this runner)' }
+    : flag('local') ? await startLocalDb() : loadPerfEnv()
   const stopDb = async () => { if (env.stop) await env.stop() }
-  const baseURL = `http://localhost:${env.port}`
+  const baseURL = remote || `http://localhost:${env.port}`
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const resultDir = path.join(ROOT, 'perf', 'results', stamp)
   fs.mkdirSync(resultDir, { recursive: true })
 
-  console.log(`\nk6 load test -> ${baseURL}  (test DB host: ${env.dbHost})`)
+  console.log(`\nk6 load test -> ${baseURL}  (${remote ? 'PRODUCTION target' : 'test DB host: ' + env.dbHost})`)
   console.log(`params: ${JSON.stringify(params)}\nresults: ${resultDir}\n`)
 
-  if (!flag('no-build')) execSync('npm run build', { cwd: ROOT, stdio: 'ignore', shell: true })
+  if (!remote && !flag('no-build')) execSync('npm run build', { cwd: ROOT, stdio: 'ignore', shell: true })
 
   // Server under test: production build, pointed at the PERF database on its own port.
   const log = fs.openSync(path.join(resultDir, 'server.log'), 'w')
-  const server = spawn(process.execPath, ['server/index.js', '--prod'], {
+  const server = remote ? null : spawn(process.execPath, ['server/index.js', '--prod'], {
     cwd: ROOT,
     env: { ...process.env, DATABASE_URL: env.databaseUrl, PORT: String(env.port), NODE_ENV: 'production', ALLOW_RESET: 'true' },
     stdio: ['ignore', log, log],
   })
-  let serverExited = false
-  server.on('exit', () => (serverExited = true))
+  let serverExited = !server
+  server?.on('exit', () => (serverExited = true))
 
   const stopServer = () => { if (!serverExited) server.kill() }
   process.on('SIGINT', async () => { stopServer(); await stopDb(); process.exit(130) })
 
   try {
+    // Remote: also wakes a sleeping free-tier Render instance so cold start is not counted as latency.
+    const readyPath = remote ? '/api/health' : '/api/state'
     let ready = false
-    for (let i = 0; i < 60 && !ready && !serverExited; i++) {
-      try { ready = (await fetch(`${baseURL}/api/state`)).ok } catch { await sleep(1000) }
+    for (let i = 0; i < (remote ? 90 : 60) && !ready && (remote || !serverExited); i++) {
+      try { ready = (await fetch(`${baseURL}${readyPath}`)).ok } catch { /* not up yet */ }
+      if (!ready) await sleep(1000)
     }
-    if (!ready) throw new Error(`Server did not become ready; see ${path.join(resultDir, 'server.log')}`)
+    if (!ready) throw new Error(remote ? `${baseURL}${readyPath} did not become healthy in 90s` : `Server did not become ready; see ${path.join(resultDir, 'server.log')}`)
 
-    // Known baseline: reset (wipe + seed) the TEST database through the app.
-    const reset = await fetch(`${baseURL}/api/reset`, { method: 'POST' })
-    if (!reset.ok) throw new Error(`reset failed: ${reset.status}`)
+    // Known baseline: reset (wipe + seed) the TEST database through the app. Never done for a remote/production target.
+    if (!remote) {
+      const reset = await fetch(`${baseURL}/api/reset`, { method: 'POST' })
+      if (!reset.ok) throw new Error(`reset failed: ${reset.status}`)
+    }
     const before = await (await fetch(`${baseURL}/api/state`)).json()
 
     // Best-effort resource sampling of the server process.
@@ -139,6 +166,7 @@ async function main() {
     let lastCpu = null
     const sampler = setInterval(async () => {
       try {
+        if (!server) return // no local process to sample in remote mode
         const s = await sampleProcess(server.pid)
         if (lastCpu) samples.push({ t: Date.now(), cpuPct: ((s.cpuSec - lastCpu.cpuSec) / ((s.t - lastCpu.t) / 1000)) * 100, rssMB: s.rssMB })
         lastCpu = s
@@ -172,7 +200,7 @@ async function main() {
 
     fs.writeFileSync(path.join(resultDir, 'meta.json'), JSON.stringify({
       params, k6: k6.version, node: process.version, os: `${os.type()} ${os.release()}`, cpus: os.cpus().length,
-      dbHost: env.dbHost, startedAt: started.toISOString(), finishedAt: new Date().toISOString(),
+      target: baseURL, mode: remote ? 'production' : 'local', dbHost: env.dbHost, startedAt: started.toISOString(), finishedAt: new Date().toISOString(),
       k6ExitCode: k6Exit, dataBefore: counts(before), dataAfter: counts(after), finalStatePayloadBytes: Buffer.byteLength(afterText),
     }, null, 2))
     fs.writeFileSync(path.join(resultDir, 'resources.json'), JSON.stringify(samples, null, 2))

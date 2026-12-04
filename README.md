@@ -2,6 +2,23 @@
 
 A simple, single-deployable web app for tracking products, stock levels, purchases, sales, and inventory movements. One Node.js process serves both the REST API and the React frontend, backed by PostgreSQL.
 
+## Live Application
+
+| | |
+| --- | --- |
+| **Production URL** | https://inventory-management-system-dkm2.onrender.com |
+| **Health check** | https://inventory-management-system-dkm2.onrender.com/api/health |
+| **Source repository** | https://github.com/Anusha00912/Inventory-Management-System |
+| **Deployment evidence** | [deployment-evidence.md](deployment-evidence.md) |
+
+### Deployment details
+
+- **Hosting:** [Render](https://render.com) web service `inventory-management-system` (Node 24, Ohio region, free plan), defined as code in [render.yaml](render.yaml). Build: `npm ci --include=dev && npm run build`; start: `npm start`; health check: `/api/health`.
+- **Database:** managed PostgreSQL on Neon (us-east-2), supplied to the service through the `DATABASE_URL` environment variable set in the Render dashboard (never committed).
+- **Single artifact:** one Node.js process serves both the REST API and the built React app.
+- **Safety:** `ALLOW_RESET` is intentionally unset, so `POST /api/reset` returns 403 in production.
+- **Free-plan behaviour:** the instance sleeps after 15 minutes idle; the first request after that can take 30 s or more while it wakes.
+
 ## Project Overview
 
 Stock levels are never stored directly. They are derived from an append-only ledger of **inventory movements** (purchases, sales, and manual adjustments), so every change in stock is traceable. The server enforces business rules such as preventing overselling and duplicate SKUs, and uses database transactions with row locking to stay correct under concurrent requests.
@@ -123,6 +140,38 @@ Earlier baseline run (50 users, 5 min, test DB on Neon): **FAIL** against the th
 - [Interactive HTML report](https://htmlpreview.github.io/?https://github.com/Anusha00912/Inventory-Management-System/blob/main/perf/reports/2026-11-27T15-13-15-288Z/report.html) (GitHub shows .html as source; this opens it rendered)
 
 Publish a new run with `npm run perf:publish` (copies a trimmed, host-redacted set into `perf/reports/`).
+
+### Testing the deployed (production) app
+
+The full suites above reset and re-seed a database, so they must **not** be pointed at production. Use the dedicated, production-safe modes instead.
+
+**Playwright (read-only smoke suite)** - config: [playwright.production.config.js](playwright.production.config.js), specs: [tests/production/](tests/production/smoke.spec.js). It only issues GET requests and navigates the UI; nothing is created, edited or deleted. No `.env.e2e` or test database is needed.
+```bash
+npx playwright install chromium
+npm run test:production
+# another host:  PRODUCTION_URL=https://example.onrender.com npm run test:production   (PowerShell: $env:PRODUCTION_URL=...)
+```
+The HTML report is written to `evidence/production/playwright-report/` (tracked in git).
+
+**k6 load test against production** - the runner talks only to the live URL (no local server, no database access, no reset). Each virtual user creates a `K6-` product, exercises the workflows and deletes it again, so it *does* write to the live database for the duration of the run. It refuses to start without `--confirm-production`. Start with the smoke run:
+```bash
+npm run perf:production:smoke     # 2 users, ~25s
+npm run perf:production           # 50 users, 5 min (same thresholds); tune with --vus / --duration / --p95
+```
+Results go to `perf/results/<timestamp>/` and are published with `npm run perf:publish`; `meta.json` and `performance-summary.md` record the production target URL. Expect higher latency than the local run: the path includes the public internet, a free-tier Render instance, and Render-to-Neon database round-trips.
+
+## Deployment Evidence
+
+| | |
+| --- | --- |
+| Deployment Platform | Render |
+| Environment | Production |
+| Production URL | https://inventory-management-system-dkm2.onrender.com |
+| Deployment Date | 2026-12-04 |
+| Database | PostgreSQL (Neon) |
+| Source Repository | https://github.com/Anusha00912/Inventory-Management-System |
+
+Full details, test-evidence locations and verification status: [deployment-evidence.md](deployment-evidence.md).
 
 ## Future Enhancements
 

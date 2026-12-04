@@ -43,7 +43,11 @@ L()
 if (meta) {
   const p = meta.params
   L(`Profile: ${p.vus} VUs · ramp ${p.ramp} · hold ${p.duration} · think time ${p.thinkSec}s · thresholds avg<${p.avgMs}ms, p95<${p.p95Ms}ms, errors<${p.errRate * 100}%`)
-  L(`Environment: ${meta.os}, ${meta.cpus} CPUs, Node ${meta.node}, ${meta.k6}, test DB host ${meta.dbHost}. Load generator and server share this machine.`)
+  if (meta.mode === 'production') {
+    L(`Target: **${meta.target}** (deployed production app on Render). Load generator: ${meta.os}, ${meta.cpus} CPUs, Node ${meta.node}, ${meta.k6}. Latency includes the public internet path to Render and Render-to-Neon database round-trips.`)
+  } else {
+    L(`Environment: ${meta.os}, ${meta.cpus} CPUs, Node ${meta.node}, ${meta.k6}, test DB host ${meta.dbHost}. Load generator and server share this machine.`)
+  }
   L()
 }
 L('## Headline')

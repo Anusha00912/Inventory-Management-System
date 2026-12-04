@@ -10,11 +10,14 @@
     "test:e2e": "node scripts/regenerate-report.mjs",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:report": "npm run report",
+    "test:production": "playwright test --config playwright.production.config.js",
     "report": "node scripts/open-report.mjs",
     "report:regenerate": "node scripts/regenerate-report.mjs --open",
     "report:publish": "node scripts/publish-report.mjs",
     "perf": "node perf/run.mjs",
     "perf:smoke": "node perf/run.mjs --smoke",
+    "perf:production:smoke": "node perf/run.mjs --production --confirm-production --smoke",
+    "perf:production": "node perf/run.mjs --production --confirm-production",
     "perf:publish": "node perf/publish-report.mjs"
   },
   "dependencies": {
