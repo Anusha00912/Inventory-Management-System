@@ -66,9 +66,42 @@ Both suites need a **dedicated test database** (never the application's own); ea
 ```bash
 npx playwright install chromium
 cp .env.e2e.example .env.e2e      # set E2E_DATABASE_URL to a test database
-npm run test:e2e                  # also: test:e2e:ui, test:e2e:report
+npm run test:e2e                  # also: test:e2e:ui
 ```
 44 specs cover the dashboard, products, sales, purchases, the movements ledger, persistence, the API contract, and an isolation canary. They run in a visible browser by design.
+
+#### Viewing the Playwright report
+
+Every `test:e2e` run writes a live HTML report to `playwright-report/` (gitignored — a generated,
+per-run artifact, same spirit as `perf/results/` below), **and automatically publishes a copy to
+`evidence/playwright/`**, which *is* tracked in git — so a reviewer can see pass/fail results on
+GitHub without installing anything or running the suite themselves.
+
+| Location                                 | Tracked in git? | What it is                                                                 |
+| ----------------------------------------- | --------------- | --------------------------------------------------------------------------- |
+| `playwright-report/`                      | No               | The live report from the most recent run. View interactively with `npm run report`. |
+| `evidence/playwright/latest/`             | **Yes**          | Auto-updated copy of the most recent run — link reviewers here.           |
+| `evidence/playwright/history/<timestamp>/`| **Yes**          | One snapshot per run, kept as an audit trail.                             |
+
+| Command                      | Effect                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| `npm run test:e2e`           | Runs the suite, regenerates `playwright-report/`, and publishes to `evidence/playwright/` — no extra step needed. |
+| `npm run report`             | Opens the latest local report. Errors with setup instructions if none exists yet. |
+| `npm run report:regenerate`  | Re-runs the suite, publishes, and opens the report locally in one command.    |
+| `npm run report:publish`     | Re-publishes `playwright-report/` to `evidence/playwright/` without re-running tests. |
+
+Publishing skips trace/video attachments (they can be large) to keep the repo small — view those
+interactively via `npm run report` instead. If a run crashes before Playwright writes a new report
+(e.g. a missing `.env.e2e`), nothing is published and `evidence/playwright/` keeps showing the last
+good run.
+
+To get a report onto GitHub: `npm run test:e2e`, then `git add evidence/playwright && git commit`
+(and push). GitHub only shows raw HTML as source, not rendered — link it through
+[htmlpreview.github.io](https://htmlpreview.github.io) the same way the perf report below does, e.g.
+`https://htmlpreview.github.io/?https://github.com/<org>/<repo>/blob/main/evidence/playwright/latest/index.html`.
+
+`history/` grows by one folder per run that gets committed — if that's run often in CI, prune old
+snapshots periodically (e.g. keep the last N) before committing, same way you'd manage `perf/reports/`.
 
 ### Load tests (k6)
 Install [k6](https://k6.io/docs/get-started/installation/), then:
